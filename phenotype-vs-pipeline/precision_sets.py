@@ -16,32 +16,24 @@ import config
 
 logger = logging.getLogger(__name__)
 
-_token: Optional[str] = None
-_token_expiry: float = 0
-_token_lock = threading.Lock()
-_print_lock  = threading.Lock()
+_print_lock = threading.Lock()
 
 MAX_PUBLISH_WORKERS = 4
 
 
 def get_token() -> str:
-    global _token, _token_expiry
-    if _token and time.time() < _token_expiry:
-        return _token
-    with _token_lock:
-        if _token and time.time() < _token_expiry:
-            return _token
-        resp = requests.post(config.PS_AUTH_URL, json={
-            "client_id": config.PS_CLIENT_ID,
-            "client_secret": config.PS_CLIENT_SECRET,
-            "audience": config.PS_AUDIENCE,
-            "grant_type": "client_credentials",
-        }, headers={"Content-Type": "application/json"}, timeout=30)
-        resp.raise_for_status()
-        _token = resp.json()["access_token"]
-        _token_expiry = time.time() + 3540
-        logger.info("Precision Sets token obtained")
-        return _token
+    resp = requests.post(config.PS_AUTH_URL, json={
+        "client_id": config.PS_CLIENT_ID,
+        "client_secret": config.PS_CLIENT_SECRET,
+        "audience": config.PS_AUDIENCE,
+        "grant_type": "client_credentials",
+    }, headers={
+        "Content-Type": "application/json",
+        "bypass-cache": "true",
+    }, timeout=30)
+    resp.raise_for_status()
+    logger.info("Precision Sets token obtained")
+    return resp.json()["access_token"]
 
 
 def graphql(query: str, variables: Optional[Dict] = None) -> Dict[str, Any]:

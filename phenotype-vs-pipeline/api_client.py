@@ -857,14 +857,56 @@ class ApiClient:
               f"({api_calls_skipped}/{len(all_containing)} used direct mappings, skipped _fetch_3_levels)")
         return expanded
 
-    def expand_code(self, nc: NormalizedCode) -> Optional[List[ExpandedCode]]:
-        """Expand a single NormalizedCode via KG hierarchy.
-        Problem domain uses refinementNarrower; Procedure uses domainNarrower.
+    def get_broader(self, lexical_code: str, domain: str, hierarchy: str = "domain") -> Optional[List[Dict]]:
+        """Fetch the immediate (one level up) parents of a concept.
+
+        hierarchy="domain" uses domainBroader (all domains);
+        hierarchy="refinement" uses refinementBroader (Problem only).
+        Returns a list of {"code", "title"} dicts, or None on API failure."""
+        SIZE = 250
+        gql_domain = domain.lower()
+        fragment_map = {"problem": "ProblemLexical", "procedure": "ProcedureLexical", "medication": "MedicationLexical"}
+        fragment = fragment_map.get(gql_domain, "ProblemLexical")
+        field_name = "refinementBroader" if hierarchy == "refinement" else "domainBroader"
+
+        parents: List[Dict] = []
+        offset = 0
+        while True:
+            query = f"""query GetBroader($code: String!, $domain: IMODomain!) {{
+  lexical(code: $code, domain: $domain) {{
+    code
+    title
+    ... on {fragment} {{
+      {field_name}(offset: {offset}, size: {SIZE}) {{ code title }}
+    }}
+  }}
+}}"""
+            result = self._graphql(query, {"code": lexical_code, "domain": gql_domain})
+            if not result.get("success") or not result.get("data"):
+                if offset == 0:
+                    print(f"    {field_name} API failure for {lexical_code}")
+                    return None
+                break
+            lexical = result["data"].get("lexical")
+            if not lexical:
+                break
+            items = lexical.get(field_name) or []
+            parents.extend(i for i in items if i.get("code"))
+            if len(items) < SIZE:
+                break
+            offset += SIZE
+        return parents
+
+    def expand_code(self, nc: NormalizedCode, hierarchy: Optional[str] = None) -> Optional[List[ExpandedCode]]:
+        """Expand a single NormalizedCode to all its narrower descendants in the KG.
+        hierarchy="refinement" uses refinementNarrower (Problem only);
+        hierarchy="domain" uses domainNarrower (the default; Procedure always uses it).
         Returns None if the KG API failed (caller should not cache this result)."""
         if not nc.lexical_code:
             return []
 
-        if nc.domain == "Problem":
+        hierarchy = hierarchy or "domain"
+        if hierarchy == "refinement" and nc.domain == "Problem":
             narrower = self.get_refinement_narrower(nc.lexical_code, root_title=nc.imo_title)
             rel = "refinementNarrower"
         else:
