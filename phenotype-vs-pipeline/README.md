@@ -34,9 +34,30 @@ Multi-value cells use `;`, newline, or `|` to separate concepts.
 
 | Spreadsheet label | Pipeline domain | KG expansion |
 |---|---|---|
-| `Condition`, `Problem` | Problem | `refinementNarrower` |
+| `Condition`, `Problem` | Problem | configurable (default `refinementNarrower`, see below) |
 | `Procedure`, `Procedure: Diagnostic (Tests)`, `Procedure: Therapeutic` | Procedure | `domainNarrower` |
 | `Medication`, `Vaccine` | Medication | `containingMedications` → SCD/SBD |
+
+### Problem KG expansion
+
+Problem concepts can be expanded three ways after normalization, over either
+the refinement or the domain hierarchy. Procedure and Medication are not
+affected by these settings.
+
+| `--problem-expansion` / `KG_PROBLEM_EXPANSION` | Result |
+|---|---|
+| `concept` | Normalized IMO lexical code only; no KG expansion |
+| `narrower` (default) | The concept plus all its narrower descendants |
+| `broader` | Go one level up (`refinementBroader` / `domainBroader`), then collect all narrower descendants of each parent. The parent itself is not added. A concept with no parent falls back to `narrower`. |
+
+| `--problem-hierarchy` / `KG_PROBLEM_HIERARCHY` | Relationships used |
+|---|---|
+| `refinement` (default) | `refinementBroader` / `refinementNarrower` |
+| `domain` | `domainBroader` / `domainNarrower` |
+
+```bash
+python app.py --input phenotypes.xlsx --problem-expansion broader --problem-hierarchy domain
+```
 
 Each phenotype produces separate value sets for its inclusion and exclusion
 concepts, and Precision Set Editor does not allow a value set to span multiple

@@ -2,10 +2,19 @@
 Phenotype → Value Set Pipeline.
 
 Reads a phenotype spreadsheet, normalizes concepts to IMO lexical codes via the
-Precision Normalize API, expands them through the IMO Knowledge Graph
-(refinementNarrower for Problem; domainNarrower for Procedure;
-containingMedications for Medication), and publishes the resulting value sets
-to the IMO Precision Set Editor.
+Precision Normalize API, optionally expands them through the IMO Knowledge
+Graph, and publishes the resulting value sets to the IMO Precision Set Editor.
+
+KG expansion:
+    Procedure   domainNarrower (all descendants)
+    Medication  containingMedications
+    Problem     configurable:
+        --problem-expansion / KG_PROBLEM_EXPANSION
+            concept   normalized concept only, no KG expansion
+            narrower  all narrower descendants of the concept (default)
+            broader   one level up, then all narrower descendants of each parent
+        --problem-hierarchy / KG_PROBLEM_HIERARCHY
+            refinement (default) or domain
 
 Expected spreadsheet columns (first row is the header, case-insensitive):
 
@@ -28,7 +37,7 @@ import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -284,7 +293,8 @@ class PhenotypePipeline:
             self._norm_cache[key] = result
         return result
 
-    def _expand_cached(self, nc: NormalizedCode) -> List[ExpandedCode]:
+    def _narrower_cached(self, nc: NormalizedCode) -> List[ExpandedCode]:
+        """All narrower descendants of nc (cached per lexical code + domain)."""
         key = (nc.lexical_code, nc.domain)
         with self._cache_lock:
             if key in self._expand_cache:
@@ -292,12 +302,53 @@ class PhenotypePipeline:
         if nc.domain == "Medication":
             result = self.api_client.expand_medication_via_containing(nc)
         else:
-            result = self.api_client.expand_code(nc)
+            hierarchy = config.KG_PROBLEM_HIERARCHY if nc.domain == "Problem" else "domain"
+            result = self.api_client.expand_code(nc, hierarchy)
         if result is None:
             return []
         with self._cache_lock:
             self._expand_cache[key] = result
         return result
+
+    def _broader_then_narrower(self, nc: NormalizedCode) -> List[ExpandedCode]:
+        """Problem only: go one level up, then collect every narrower descendant of each parent."""
+        hierarchy = config.KG_PROBLEM_HIERARCHY
+        broader_rel = f"{hierarchy}Broader"
+        parents = self.api_client.get_broader(nc.lexical_code, nc.domain, hierarchy)
+        if parents is None:
+            return []
+        if not parents:
+            print(f"    No {broader_rel} parent for '{nc.imo_title}' ({nc.lexical_code}); "
+                  f"falling back to its own narrower descendants")
+            return self._narrower_cached(nc)
+
+        print(f"    {broader_rel} of '{nc.imo_title}': "
+              + ", ".join(f"'{p.get('title', '')}' ({p['code']})" for p in parents))
+        out: List[ExpandedCode] = []
+        for p in parents:
+            parent_nc = replace(nc, lexical_code=p["code"], imo_code=p["code"],
+                                imo_title=p.get("title", ""))
+            for child in self._narrower_cached(parent_nc):
+                # Keep parent_* pointing at the concept that was normalized
+                out.append(replace(
+                    child,
+                    parent_input_term=nc.input_term,
+                    parent_imo_code=nc.imo_code,
+                    parent_title=nc.imo_title,
+                    parent_lexical_code=nc.lexical_code,
+                    relationship=f"{broader_rel}>{child.relationship}",
+                ))
+        return out
+
+    def _expand_cached(self, nc: NormalizedCode) -> List[ExpandedCode]:
+        if nc.domain != "Problem":
+            return self._narrower_cached(nc)  # Procedure / Medication: unchanged traversal
+        mode = config.KG_PROBLEM_EXPANSION
+        if mode == "concept":
+            return []
+        if mode == "broader":
+            return self._broader_then_narrower(nc)
+        return self._narrower_cached(nc)
 
     def normalize_job(self, job: ValueSetJob) -> ValueSetResult:
         codes: List[NormalizedCode] = []
@@ -524,6 +575,9 @@ class PhenotypePipeline:
             print("No value set jobs to run.")
             return []
 
+        config.validate_kg_settings()
+        print(f"Problem KG expansion: {config.KG_PROBLEM_EXPANSION} "
+              f"({config.KG_PROBLEM_HIERARCHY} hierarchy)")
         normalized = self.normalize_all(jobs)
         expanded = self.expand_all(normalized)
         json_paths = self.write_valueset_jsons(expanded, output_dir)
@@ -549,7 +603,8 @@ class PhenotypePipeline:
 # ── CLI ────────────────────────────────────────────────────────────────
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--input",
                         help="Path to the phenotype .xlsx spreadsheet "
                              "(required unless --publish-only is set)")
@@ -567,10 +622,27 @@ def main() -> None:
                         help="Skip normalize/KG/JSON generation and publish the existing "
                              "JSONs under <output>/valueset_jsons/ "
                              "(uses --republish semantics if also set)")
+    parser.add_argument("--problem-expansion", choices=config.KG_PROBLEM_EXPANSION_MODES,
+                        default=None,
+                        help="KG expansion for Problem concepts: concept (no expansion), "
+                             "narrower (all descendants), broader (one level up, then all "
+                             f"descendants). Default: {config.KG_PROBLEM_EXPANSION}")
+    parser.add_argument("--problem-hierarchy", choices=config.KG_PROBLEM_HIERARCHIES,
+                        default=None,
+                        help="KG hierarchy for Problem concepts. "
+                             f"Default: {config.KG_PROBLEM_HIERARCHY}")
     args = parser.parse_args()
 
     if not args.publish_only and not args.input:
         parser.error("--input is required unless --publish-only is set")
+    if args.problem_expansion:
+        config.KG_PROBLEM_EXPANSION = args.problem_expansion
+    if args.problem_hierarchy:
+        config.KG_PROBLEM_HIERARCHY = args.problem_hierarchy
+    try:
+        config.validate_kg_settings()
+    except ValueError as e:
+        parser.error(str(e))
 
     os.makedirs(args.output, exist_ok=True)
     log_path = os.path.join(args.output, f"phenotype_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
