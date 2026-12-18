@@ -210,3 +210,98 @@ phenotype-vs-pipeline/
   Downstream consumers compose the two VSes however they need.
 * Scope prefix is `Phenotype Value Set`, used by the FHIR title lookup to
   identify value sets this pipeline owns.
+
+## Informatics tips
+
+### Guidance for informatics review of Value Set Editor output
+
+> **Note:** the output viewed in the Value Set Editor (VSE) is tailored to the
+> inputs of this pipeline. It can be tweaked for different use cases.
+
+We recommend a **human-in-the-loop** review of the VSE output. Each value set
+has two tabs:
+
+* **Rules**: the IMO lexicals included in the value set.
+* **Output**: the included industry codes and their code descriptions.
+
+Review the terms on each tab to decide whether your use case requires any of
+them to be excluded. You can then either adjust the pipeline or add those terms
+to an **exclusion** value set. This lets you fine-tune the value set results
+for a given use case or need.
+
+This sample pipeline does **not** include semantic synonyms in the IMO lexical
+results. That may be acceptable when the results you need are codes and/or
+code descriptions. If the use case requires clinical descriptions (i.e. IMO
+descriptions) and/or IMO lexical IDs, the pipeline can be tweaked to include
+all appropriate semantic synonyms.
+
+### Choosing a Problem traversal option
+
+The traversal option decides how far the pipeline reaches beyond the concept
+named in the spreadsheet. As you move down the table, the value set gets larger
+and catches more relevant terms (higher recall), but it also pulls in more terms
+you may not want (lower precision), so it needs more review. These options apply
+only to **Problem** concepts. Procedure (`domainNarrower`) and Medication
+(`containingMedications`) always use their standard traversal.
+
+| Option | What ends up in the value set | Implication | Use it when |
+|---|---|---|---|
+| `concept` | Only the normalized IMO lexical for each input concept | Smallest, most precise set. More specific variants of the concept are **not** included (e.g. a "type 2 diabetes mellitus" input will not pull in "type 2 diabetes mellitus with nephropathy"). | The spreadsheet already lists every term you want, or you need an exact, auditable list. |
+| `narrower` (default) | The concept plus all of its narrower descendants | Captures the more specific variants of the concept. The size depends on how deep the concept's hierarchy goes. | The input concept is the right clinical anchor and every more specific variant of it belongs in the phenotype. |
+| `broader` | Everything under the concept's immediate parent(s): the concept, its **siblings**, and all of their descendants. The parent itself is not added. | Largest set and the most review. Siblings can be clinically distinct conditions that do not fit the phenotype. A concept with more than one parent pulls in every parent's subtree. A concept with no parent falls back to `narrower`. | The input concept is too specific and you want the related conditions grouped with it. Expect to build an exclusion value set. |
+
+The hierarchy option (`--problem-hierarchy`) changes which relationships are
+followed:
+
+* **`refinement`** (default): `refinementBroader` / `refinementNarrower`. Each
+  step down applies a refinement (for example a more specific type, site,
+  laterality or complication) to the same underlying condition, so results tend
+  to stay close to the input concept.
+* **`domain`**: `domainBroader` / `domainNarrower`. Follows the broader
+  clinical hierarchy, which can reach clinically different conditions grouped
+  under the same parent. Expect a larger set that needs closer review,
+  especially with `broader`.
+
+### How to review each option
+
+**All options**
+
+* Run a dry run (no `--publish`) first and review the JSON in
+  `<output>/valueset_jsons/` before publishing. `totalUniqueCodes` gives the
+  size of each value set.
+* To see how much each option adds, run the same spreadsheet with each option
+  into a separate output folder (`--output`) and compare `totalUniqueCodes` and
+  the rule lists.
+* Check the normalization step in the run log
+  (`Normalize: '<input>' -> '<IMO title>' (lexical=…, score=…)`). If the
+  normalized title does not match the clinical intent, every option inherits
+  that error. Concepts below the score threshold appear as `SKIP` lines and are
+  left out.
+
+**`concept`**
+
+* The Rules tab should contain one lexical per input concept, all at `level` 0.
+  Confirm that each title matches the intended concept.
+* Look for gaps: specific variants you expected but that are missing. Add them
+  to the spreadsheet or switch to `narrower`.
+
+**`narrower`**
+
+* In the generated JSON, every expanded rule records its `level` (depth below
+  the input concept) and its `parentNodeTitle`. Sort or filter by level:
+  off-target terms are most likely at the deeper levels.
+* Review the subtree under each input concept. If one branch is unwanted,
+  excluding it, or the lexical it hangs from, is more efficient than reviewing
+  its descendants one by one.
+
+**`broader`**
+
+* The run log names the parent used for each concept, e.g.
+  `refinementBroader of '<concept>': '<parent title>' (<code>)`. Confirm that
+  each parent is a clinically sensible grouping. A `No … parent … falling back`
+  line means that concept was expanded with `narrower` instead.
+* Review the siblings first: the level-1 rules whose `parentNodeTitle` is the
+  broader parent. Each sibling brings its whole subtree, so deciding on
+  siblings settles most of the value set.
+* Put unwanted siblings and their subtrees in an exclusion value set, or switch
+  that concept back to `narrower`.
