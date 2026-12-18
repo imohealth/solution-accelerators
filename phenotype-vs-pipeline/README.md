@@ -262,7 +262,7 @@ followed:
   under the same parent. Expect a larger set that needs closer review,
   especially with `broader`.
 
-### How to review each option
+### How to review each option outside of the ValueSet Editor platform
 
 **All options**
 
