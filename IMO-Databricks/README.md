@@ -14,6 +14,3 @@ Connect Databricks-built agent workflows, chatbots, and LLM-based applications t
 
 Connect with IMO Health support to receive API credentials and technical guidance: https://www.imohealth.com/contact-us/
 
----
-
-For setup and detailed usage instructions, see [usage_guide.md](./usage_guide.md).
