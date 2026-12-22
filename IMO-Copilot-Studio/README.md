@@ -13,3 +13,10 @@ Connect agents built in Microsoft Copilot Studio to IMO Health's MCP server and 
 - **Find** the most specific ICD-10 code using diagnosis specificity refinements
 
 Connect with IMO Health support to receive API credentials and technical guidance: https://www.imohealth.com/contact-us/
+
+---
+
+For setup and detailed usage instructions, see the Copilot Studio usage guides:
+
+- [New Experience usage guide](./CopilotStudio_NewExperience__usage_guide.md)
+- [Old Experience usage guide](./CopilotStudio_OldExperience_usage_guide.md)
